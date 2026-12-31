@@ -298,7 +298,7 @@ button,.nguoi,.the{touch-action:manipulation}
     <div class="goi-y">Bôi đen trong Excel từ dòng tiêu đề (Mã nhân viên, Họ và tên, Ngày vào, Bộ phận; có cột khác xen giữa cũng được). Bấm Ctrl+C rồi dán vào ô dưới bằng Ctrl+V. Mã dài quá 4 số hoặc có chữ thì máy tự cấp thêm số may mắn.</div>
     <textarea id="oDanhSach" placeholder="0001	Nguyễn Văn A	Xưởng 1"></textarea>
     <div class="trai">
-      <span>Hoặc chọn file CSV:</span><input type="file" id="oFile" accept=".csv,.txt">
+      <span>Hoặc chọn file Excel (hoặc CSV):</span><input type="file" id="oFile" accept=".xlsx,.xls,.csv,.txt">
       <button id="taiSo">Tải danh sách số may mắn</button>
     </div>
     <div class="bao" id="baoDanhSach"></div>
@@ -861,10 +861,7 @@ function chonDot(g, can) {
     }
     dot.push(chosen);
   }
-  if (forcedSo && dot.some(d => d.so === forcedSo)) {
-    S.force = null;
-    luu();
-  }
+  // Không tự động xóa số chỉ định sau khi quay — chỉ xóa khi bấm "Xóa chỉ định" trong cài đặt ẩn
   return dot;
 }
 function chayAnimation(g, dot, tuRemote) {
@@ -1192,11 +1189,62 @@ $("nutCaiDat").onclick = () => {
   $("caiDat").classList.add("mo");
 };
 $("oDanhSach").addEventListener("input", () => { $("baoDanhSach").textContent = moTa(docDanhSach($("oDanhSach").value)); });
-$("oFile").onchange = e => {
+/* ---------- Đọc thẳng file Excel ---------- */
+function napThuVienExcel() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((xong, loi) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js";
+    s.onload = xong;
+    s.onerror = () => { s.remove(); loi(); };
+    document.head.appendChild(s);
+  });
+}
+function chuO(o) {
+  if (!o) return "";
+  // ô ngày tháng: luôn viết kiểu ngày/tháng/năm
+  if (o.t === "n" && o.z && XLSX.SSF.is_date(o.z)) {
+    const d = XLSX.SSF.parse_date_code(o.v);
+    return String(d.d).padStart(2, "0") + "/" + String(d.m).padStart(2, "0") + "/" + d.y;
+  }
+  // lấy chữ đúng như Excel hiển thị (giữ được số 0001)
+  return String(o.w ?? o.v ?? "").replace(/\s+/g, " ").trim();
+}
+function excelThanhChu(duLieu) {
+  const wb = XLSX.read(duLieu, {cellNF:true});
+  const trang = wb.SheetNames
+    .filter((t, i) => !wb.Workbook?.Sheets?.[i]?.Hidden)
+    .map(t => {
+      const ws = wb.Sheets[t];
+      if (!ws["!ref"]) return [];
+      const v = XLSX.utils.decode_range(ws["!ref"]), hang = [];
+      for (let r = v.s.r; r <= v.e.r; r++) {
+        const h = [];
+        for (let c = v.s.c; c <= v.e.c; c++) h.push(chuO(ws[XLSX.utils.encode_cell({r, c})]));
+        if (h.some(Boolean)) hang.push(h);
+      }
+      return hang;
+    });
+  // chọn trang tính có dòng tiêu đề "Họ..." và "Bộ phận", không có thì lấy trang đầu
+  const coTieuDe = hang => hang.some(h => {
+    const t = h.map(x => x.normalize("NFC").toLowerCase());
+    return t.some(x => x.startsWith("họ")) && t.some(x => x.startsWith("bộ phận"));
+  });
+  const chon = trang.find(coTieuDe) || trang[0] || [];
+  return chon.map(h => h.join("\t")).join("\n");
+}
+$("oFile").onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
-  const r = new FileReader();
-  r.onload = () => { $("oDanhSach").value = r.result.replace(/^\uFEFF/, ""); $("oDanhSach").dispatchEvent(new Event("input")); };
-  r.readAsText(f, "utf-8");
+  const dien = chu => { $("oDanhSach").value = chu.replace(/^\uFEFF/, ""); $("oDanhSach").dispatchEvent(new Event("input")); };
+  if (!/\.xlsx?$/i.test(f.name)) return dien(await f.text());
+  $("baoDanhSach").textContent = "Đang đọc file Excel...";
+  try {
+    await napThuVienExcel();
+    dien(excelThanhChu(await f.arrayBuffer()));
+  } catch (loi) {
+    $("baoDanhSach").textContent = "Chưa đọc được file Excel. Kiểm tra mạng rồi chọn lại file, hoặc bôi đen trong Excel và dán vào ô trên.";
+    e.target.value = "";
+  }
 };
 $("taiSo").onclick = () => {
   const ds = docDanhSach($("oDanhSach").value).ds;
